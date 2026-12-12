@@ -1,6 +1,6 @@
 {
   "name": "dsh-unarchive",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Archived-session recycle bin for DeepSeek Harness: list every archived session, preview its content, and restore it back to its original workspace — plus an optional archive confirmation.",
   "homepage": "https://github.com/uwu9039/dsh-unarchive#readme",
   "repository": {
@@ -45,9 +45,17 @@
     "client": {
       "inject": [],
       "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.1.0-rc.6 <0.3.0-0",
+      "dshReleases": {
+        "0.2.1-rc.5": "compatible",
+        "0.2.1": "compatible"
+      }
     }
+  },
+  "scripts": {
+    "build": "node scripts/build-lib.mjs && node scripts/sync-dynamic.mjs",
+    "test": "node --test"
   }
 }
-
-
-

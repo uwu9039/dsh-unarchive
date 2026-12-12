@@ -35,6 +35,16 @@ return {
 
     const unarchiveOne = async (sessionId) => {
       const registry = registryOf()
+      // Native restore owns serialization and persistence. Never retry a failed
+      // native mutation through the legacy registry internals.
+      if (typeof registry?.unarchiveSession === 'function') {
+        try {
+          await registry.unarchiveSession(sessionId);
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: 'failed', message: String(e?.message || e) };
+        }
+      }
       if (!registry || typeof registry.enqueueOperation !== 'function' ||
           typeof registry.requireState !== 'function' || typeof registry.setState !== 'function') {
         return { ok: false, error: 'unavailable', message: 'workspace registry does not expose the unarchive surface' }

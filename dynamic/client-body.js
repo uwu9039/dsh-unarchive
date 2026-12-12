@@ -68,10 +68,7 @@ return {
 .dua-fab:hover { background: #2c3342; }
 .dua-fab-active { background: #2c3342; }
 .dua-fab[hidden] { display: none; }
-/* Vertical stack with dsh-airbag (no :has dependency): a MutationObserver on
-   <body> probes for airbag's FAB and its open panel, then positions our FAB
-   and panel via inline bottom offsets so the two plugins never overlap — in
-   any combination and regardless of mount order. */
+body:has([data-airbag-fab]) .dua-root { right: 100px; }
 .dua-panel *, .dua-modal * { box-sizing: border-box; }
 .dua-panel {
   position: fixed; right: 16px; bottom: 64px; z-index: 2147483001;
@@ -163,6 +160,35 @@ return {
 .dua-confirm-session { margin-top: 8px; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dua-confirm-body { margin-top: 6px; font-size: 12px; opacity: .7; }
 .dua-confirm-actions { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; }
+.dua-fab {
+  height: 34px; padding: 0 12px; gap: 7px; font: 600 12px/1 system-ui, sans-serif;
+  color: #315fbd; background: var(--dsw-alias-bg-base, #fff);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  box-shadow: 0 2px 8px #17274514; border-radius: 12px;
+}
+.dua-fab:hover, .dua-fab[aria-expanded="true"] { background: #315fbd; color: white; }
+.dua-fab:focus-visible { outline: 2px solid #315fbd; outline-offset: 3px; }
+@media (prefers-color-scheme: dark) {
+  .dua-fab { background: #222936; color: #c2dcff; }
+}
+
+.dua-panel {
+  width: 398px; border-radius: 18px; box-shadow: 0 12px 42px #14264d24, 0 2px 6px #14264d0a;
+  font-family: system-ui, "Microsoft YaHei", sans-serif; line-height: 1.55;
+}
+.dua-panel-head { padding: 15px 16px 11px; border: 0; font-size: 15px; font-weight: 650; }
+.dua-tabs { margin: 0 14px 10px; background: color-mix(in srgb, currentColor 6%, transparent); border: 0; border-radius: 11px; padding: 3px; gap: 3px; }
+.dua-tab { border: 0; border-radius: 8px; padding: 6px 4px; opacity: .8; }
+.dua-tab[aria-selected="true"] { color: #275ecc; background: #fff; box-shadow: 0 1px 4px #182a501a; }
+.dua-panel button:focus-visible { outline: 2px solid #6694f8; outline-offset: 1px; }
+.dua-panel button { font-family: inherit; }
+@media (prefers-color-scheme: dark) {
+  .dua-tab[aria-selected="true"] { color: #bfdaff; background: #39465b; }
+}
+.dua-empty { font-weight: 600; }
+.dua-empty-hint { padding: 6px 22px 30px; }
+.dua-item:hover { background: color-mix(in srgb, currentColor 3%, transparent); }
+
 `;
 
     /** Build one element: className/disabled/hidden/autofocus get native props,
@@ -192,7 +218,7 @@ return {
         panelSubtitle: 'Archived sessions',
         close: '关闭',
         empty: '没有已归档的会话',
-        emptyHint: '归档入口在侧边栏右键菜单：归档不会删除会话数据。',
+        emptyHint: '在侧边栏右键点击会话即可归档，之后可在这里恢复。',
         ungrouped: '未分组',
         untitled: '未命名会话 · {id}',
         restore: '恢复',
@@ -271,8 +297,8 @@ return {
     };
     const lang = () => {
       try {
-        const snap = ctx.get('locale') && typeof ctx.get('locale').getLocale === 'function' ? ctx.get('locale').getLocale() : null;
-        const id = snap && snap.id ? String(snap.id) : '';
+        const snap = ctx.get('locale')?.getLocale?.();
+        const id = snap?.active || snap?.id || doc.documentElement.lang || navigator.language;
         return /^zh/i.test(id) ? 'zh' : 'en';
       } catch { return 'en'; }
     };
@@ -316,7 +342,7 @@ return {
       root.dataset.duaRoot = 'true';
 
       const fab = el('button', { type: 'button', className: 'dua-fab', title: t('fabLabel'), 'aria-label': t('fabLabel') });
-      fab.innerHTML = '<span aria-hidden="true">📦</span><span class="dua-fab-label"></span>';
+      fab.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v5H3z M5 9v11h14V9 M10 13h4"/></svg><span class="dua-fab-label"></span>';
       root.append(fab);
 
       const panel = el('div', { className: 'dua-panel', role: 'dialog', 'aria-label': t('panelTitle'), hidden: true });
@@ -336,57 +362,6 @@ return {
         }
         attached = true;
         doc.body.append(...targets);
-        // Vertical stack with dsh-airbag (same bottom-right corner): a
-        // MutationObserver probes for airbag's FAB and its open panel, then
-        // refreshLayout() parks our FAB above the airbag capsule (or above
-        // its open panel) and our panel above our own FAB — the two plugins
-        // never overlap, in any combination and mount order.
-        refreshLayout();
-        const observer = new MutationObserver(refreshLayout);
-        observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
-        shiftObserver = observer;
-      };
-      let shiftObserver = null;
-
-      /** Recompute corner offsets against the live airbag DOM (rAF-throttled). */
-      let layoutRaf = 0;
-      let resizeObserver = null;
-      let resizeTarget = null;
-      const refreshLayout = () => {
-        cancelAnimationFrame(layoutRaf);
-        layoutRaf = requestAnimationFrame(() => {
-          if (state.disposed) return;
-          const airbagFab = doc.querySelector('[data-airbag-fab]');
-          const airbagPanel = doc.querySelector('[data-airbag-panel]');
-          let base = 16; // default corner (same spot airbag's own FAB uses)
-          if (airbagFab) base = 64; // above the airbag capsule
-          if (airbagPanel && !airbagPanel.hidden) {
-            const h = airbagPanel.getBoundingClientRect().height || 0;
-            base = 64 + h + 8; // above airbag's open panel
-          }
-          const vh = (typeof window !== 'undefined' && window.innerHeight) || doc.documentElement.clientHeight || 0;
-          const maxBase = Math.max(16, vh - 608); // keep our panel (≤560 + 48) on screen
-          base = Math.min(base, maxBase);
-          if (base === 16) {
-            root.style.removeProperty('bottom');
-            panel.style.removeProperty('bottom');
-          } else {
-            root.style.bottom = base + 'px';
-            panel.style.bottom = (base + 48) + 'px';
-          }
-          // Track airbag panel height changes (tab switches resize it).
-          const ap = doc.querySelector('[data-airbag-panel]');
-          if (typeof ResizeObserver !== 'undefined') {
-            if (resizeTarget !== ap) {
-              if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
-              resizeTarget = ap;
-              if (ap) {
-                resizeObserver = new ResizeObserver(() => refreshLayout());
-                resizeObserver.observe(ap);
-              }
-            }
-          }
-        });
       };
       attach();
 
@@ -399,6 +374,10 @@ return {
       // ---- render ----
       const render = () => {
         if (state.disposed) return;
+        fab.setAttribute('aria-expanded', String(state.open));
+        fab.title = t('fabLabel');
+        fab.setAttribute('aria-label', fab.title);
+        panel.setAttribute('aria-label', t('panelTitle'));
         fab.hidden = !state.settings.showButton;
         fab.querySelector('.dua-fab-label').textContent = t('fabLabel');
         fab.classList.toggle('dua-fab-active', state.open);
@@ -411,7 +390,7 @@ return {
       const renderPanel = () => {
         panel.textContent = '';
         const head = el('div', { className: 'dua-panel-head' });
-        const title = el('div', { className: 'dua-panel-title' }, '📦 ' + t('panelTitle'));
+        const title = el('div', { className: 'dua-panel-title' }, t('panelTitle'));
         title.append(el('span', { className: 'dua-panel-count' }, String(state.items.length)));
         head.append(title);
         head.append(el('div', { className: 'dua-panel-subtitle' }, t('panelSubtitle')));
@@ -679,9 +658,14 @@ return {
       };
 
       // ---- events ----
+      const closePanel = () => {
+        if (state.open) { state.open = false; state.confirmAll = false; render(); }
+      };
+      doc.addEventListener('dsh-airbag:open', closePanel);
       fab.addEventListener('click', () => {
         state.open = !state.open;
         if (state.open) {
+          doc.dispatchEvent(new Event('dsh-unarchive:open'));
           state.tab = 'list';
           state.confirmAll = false;
           loadList();
@@ -713,8 +697,7 @@ return {
       // ---- archive guard: wrap workspaces.archiveSession (fail-open) ----
       // The workspaces service may not be provided yet when this entry applies
       // (the Loader mounts entries concurrently), so keep retrying until it
-      // arrives; a 60s fail-open backstop lets archiving through if the dialog
-      // can never be answered.
+      // arrives. An unanswered confirmation expires without archiving.
       // NOTE: ctx.effect(cb) RUNS cb immediately and treats cb's RETURN value
       // as the dispose-time cleanup. The restore must be RETURNED from the
       // effect, never executed inline — an inline restore uninstalls the
@@ -724,9 +707,10 @@ return {
         const workspaces = ctx.get('workspaces');
         if (!workspaces || typeof workspaces.archiveSession !== 'function') return false;
         if (workspaces[MARK]) return true; // already wrapped by this instance
-        const original = workspaces.archiveSession.bind(workspaces);
-        const next = async (sessionId) => {
-          if (!state.settings.confirmOnArchive) return original(sessionId);
+        const original = workspaces.archiveSession;
+        const next = async (sessionId, ...options) => {
+          if (!state.settings.confirmOnArchive) return original.call(workspaces, sessionId, ...options);
+          if (state.confirm) finishConfirm(false);
           const ask = () => new Promise((resolve) => {
             state.confirm = { sessionId, title: null, resolve };
             render();
@@ -738,13 +722,10 @@ return {
               }
             }).catch(() => { /* keep id suffix fallback */ });
           });
-          const timerSvc = ctx.get('timer');
-          const timeout = timerSvc && typeof timerSvc.timeout === 'function'
-            ? timerSvc.timeout(60000).then(() => true)
-            : new Promise((resolve) => { setTimeout(() => resolve(true), 60000); });
-          const allowed = await Promise.race([ask(), timeout]);
-          if (!allowed) return;
-          return original(sessionId);
+          const timeout = setTimeout(() => finishConfirm(false), 60000);
+          const allowed = await ask().finally(() => clearTimeout(timeout));
+          if (!allowed || state.disposed) return;
+          return original.call(workspaces, sessionId, ...options);
         };
         try {
           workspaces[MARK] = { original, next };
@@ -765,7 +746,7 @@ return {
         ctx.effect(() => () => {
           const rec = workspaces[MARK];
           if (rec && rec.next === next) {
-            try { workspaces.archiveSession = rec.original; } catch { /* best effort */ }
+            try { if (workspaces.archiveSession === next) workspaces.archiveSession = rec.original; } catch { /* best effort */ }
             delete workspaces[MARK];
           }
         });
@@ -781,12 +762,13 @@ return {
       // ---- dispose ----
       return () => {
         state.disposed = true;
+        state.confirm?.resolve(false);
+        state.confirm = null;
         if (state.feedbackTimer) clearTimeout(state.feedbackTimer);
         doc.removeEventListener('keydown', onKey);
         ctx.off('locale/change', onLocale);
-        if (shiftObserver) shiftObserver.disconnect();
-        if (resizeObserver) resizeObserver.disconnect();
-        cancelAnimationFrame(layoutRaf);
+        doc.removeEventListener('DOMContentLoaded', attach);
+        doc.removeEventListener('dsh-airbag:open', closePanel);
         if (attached) targets.forEach((node) => node.remove());
         styleTag.remove();
       };

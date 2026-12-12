@@ -34,7 +34,7 @@ export const Config = Schema.object({
 
 export const inject = ['timer'];
 
-const SETTINGS_DIR = join(homedir(), '.dsh', 'unarchive');
+const SETTINGS_DIR = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'unarchive');
 const SETTINGS_FILE = join(SETTINGS_DIR, 'settings.json');
 
 /** Settings precedence: cordis.yml config is the install-time default; the
@@ -94,6 +94,16 @@ function makePreviewCache() {
 function makeUnarchive(getRegistry) {
   return async (sessionId) => {
     const registry = getRegistry();
+    // Native restore owns serialization and persistence. Never retry a failed
+    // native mutation through the legacy registry internals.
+    if (typeof registry?.unarchiveSession === 'function') {
+      try {
+        await registry.unarchiveSession(sessionId);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: 'failed', message: String(e?.message || e) };
+      }
+    }
     if (!registry || typeof registry.enqueueOperation !== 'function'
       || typeof registry.requireState !== 'function' || typeof registry.setState !== 'function') {
       return { ok: false, error: 'unavailable', message: 'workspace registry does not expose the unarchive surface' };
@@ -302,8 +312,10 @@ function readJsonBody(req) {
 function registerRoutes(ctx, deps) {
   const { registry, query, listArchived, previewOne, unarchiveOne, sessionTitle, getSettings, setSettings } = deps;
 
+  const register = (route) => ctx.effect(() => ctx.webServer.register(route));
+
   // GET /dsh-unarchive/api/archived
-  ctx.webServer.register({
+  register({
     kind: 'exact',
     path: '/dsh-unarchive/api/archived',
     handler: async (req, res) => {
@@ -319,7 +331,7 @@ function registerRoutes(ctx, deps) {
     },
   });
   // GET /dsh-unarchive/api/archived/<id>/preview
-  ctx.webServer.register({
+  register({
     kind: 'prefix',
     path: '/dsh-unarchive/api/archived/',
     handler: async (req, res) => {
@@ -335,7 +347,7 @@ function registerRoutes(ctx, deps) {
     },
   });
   // POST /dsh-unarchive/api/restore
-  ctx.webServer.register({
+  register({
     kind: 'exact',
     path: '/dsh-unarchive/api/restore',
     handler: async (req, res) => {
@@ -350,7 +362,7 @@ function registerRoutes(ctx, deps) {
     },
   });
   // POST /dsh-unarchive/api/restore-all
-  ctx.webServer.register({
+  register({
     kind: 'exact',
     path: '/dsh-unarchive/api/restore-all',
     handler: async (req, res) => {
@@ -372,7 +384,7 @@ function registerRoutes(ctx, deps) {
     },
   });
   // POST /dsh-unarchive/api/title
-  ctx.webServer.register({
+  register({
     kind: 'exact',
     path: '/dsh-unarchive/api/title',
     handler: async (req, res) => {
@@ -387,7 +399,7 @@ function registerRoutes(ctx, deps) {
     },
   });
   // GET/POST /dsh-unarchive/api/settings
-  ctx.webServer.register({
+  register({
     kind: 'exact',
     path: '/dsh-unarchive/api/settings',
     handler: async (req, res) => {
