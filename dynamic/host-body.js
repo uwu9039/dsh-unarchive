@@ -121,7 +121,7 @@ return {
         })
       }
       items.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-      return { total: items.length, items }
+      return { total: items.length, items, partial: Array.isArray(rawIds) && rawIds.length > 500 }
     }
 
     const previewError = (category, message) => ({ category, message: String(message || '') })

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { apply } from '../src/index.js';
 
-function setup(registry) {
+function setup(registry, query) {
   const routes = new Map(), cleanups = [];
   const ctx = {
-    get: key => key === 'workspaceRegistry' ? registry : undefined,
+    get: key => key === 'workspaceRegistry' ? registry : key === 'sessionQuery' ? query : undefined,
     inject: (_, activate) => activate(ctx),
     effect: fn => cleanups.push(fn()),
     webServer: { register({path, handler}) {
@@ -17,9 +17,9 @@ function setup(registry) {
   };
   apply(ctx, {});
   return {
-    async post(path, body) {
-      const req = Readable.from([Buffer.from(JSON.stringify(body))]);
-      req.method = 'POST';
+    async request(path, body) {
+      const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
+      req.method = body ? 'POST' : 'GET';
       let result;
       await routes.get('/dsh-unarchive/api/' + path)(req, {
         writeHead: status => assert.equal(status, 200),
@@ -27,6 +27,7 @@ function setup(registry) {
       });
       return result;
     },
+    post(path, body) { return this.request(path, body); },
     dispose() { cleanups.forEach(fn => fn()); assert.equal(routes.size, 0); },
   };
 }
@@ -48,5 +49,20 @@ test('legacy fallback preserves other registry state', async () => {
   const app = setup({enqueueOperation: fn => fn(), requireState: () => state, setState: x => { state = x; }});
   assert.deepEqual(await app.post('restore', {sessionId:'two'}), {ok:true});
   assert.deepEqual(state, {archivedSessionIds:['one'], pinnedSessionIds:['three']});
+  app.dispose();
+});
+test('archive reports whether any IDs were omitted by the list cap', async () => {
+  const ids = Array.from({ length: 501 }, (_, i) => String(i));
+  const app = setup({ archivedSessionIds: ids, list: () => [] }, {
+    listSessions: async () => ids.map(id => ({ header: { id } })),
+    readTitleSnapshots: async () => [],
+  });
+  const limited = await app.request('archived');
+  assert.equal(limited.partial, true);
+  assert.equal(limited.items.length, 500);
+  ids.pop();
+  const complete = await app.request('archived');
+  assert.equal(complete.partial, false);
+  assert.equal(complete.items.length, 500);
   app.dispose();
 });

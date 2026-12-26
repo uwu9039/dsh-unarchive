@@ -100,9 +100,23 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
 .dua-tab[aria-selected="true"] { opacity: 1; border-bottom-color: #4c7df0; font-weight: 600; }
 .dua-feedback { margin: 8px 12px 0; padding: 6px 10px; border-radius: 8px; background: rgba(76,125,240,.1); color: #2e7d32; flex: none; }
 @media (prefers-color-scheme: dark) { .dua-feedback { color: #81c784; } }
+.dua-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; flex: none; }
+.dua-search[hidden] { display: none; }
+.dua-search input { flex: 1; min-width: 0; height: 34px; padding: 5px 9px; font: inherit; color: inherit;
+  background: transparent; border: 1px solid #9ba6ba; border-radius: 7px; }
+.dua-search input::-webkit-search-cancel-button { display: none; }
+.dua-search input:focus-visible { outline: 2px solid #4c7df0; outline-offset: 1px; }
+.dua-search input::placeholder { color: currentColor; opacity: .68; }
+.dua-search-count { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dua-search-clear { flex: none; }
 .dua-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px 0 8px; }
 .dua-actions { padding: 8px 12px 2px; }
-.dua-confirm-all { display: inline-flex; align-items: center; gap: 8px; opacity: .7; }
+.dua-confirm-all { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; }
+.dua-confirm-all .dua-btn { padding: 6px 9px; }
+@media (max-width: 420px) {
+  .dua-panel-subtitle { display: none; }
+  .dua-panel-head .dua-close-btn { margin-left: auto; }
+}
 .dua-group-label { padding: 8px 12px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
 .dua-item { border-top: 1px solid #f0f1f5; }
 @media (prefers-color-scheme: dark) { .dua-item { border-top-color: #2e3544; } }
@@ -135,6 +149,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
 .dua-empty { padding: 28px 12px 4px; text-align: center; }
 .dua-empty-hint { padding: 4px 12px 24px; text-align: center; font-size: 12px; opacity: .6; }
 .dua-panel-foot { padding: 8px 12px 10px; font-size: 11px; opacity: .6; flex: none; }
+.dua-settings-body { min-height: 0; overflow-y: auto; }
 .dua-settings { padding: 10px 12px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 .dua-toggle-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #f0f1f5; }
 @media (prefers-color-scheme: dark) { .dua-toggle-row { border-bottom-color: #2e3544; } }
@@ -223,6 +238,17 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         untitled: '未命名会话 · {id}',
         restore: '恢复',
         restoring: '恢复中…',
+        search: '搜索标题、工作区、路径或会话 ID',
+        clear: '清空搜索',
+        noMatches: '没有匹配的会话',
+        restoreMatches: '恢复匹配的 {n} 个会话',
+        confirmMatches: '只恢复这 {n} 个匹配会话？',
+        matchesDone: '已恢复 {n} 个匹配会话',
+        restoreListed: '恢复列表中的 {n} 个会话',
+        confirmListed: '仅恢复列表中的 {n} 个会话？',
+        listedDone: '已恢复列表中的 {n} 个会话',
+        partialList: '仅显示前 500 个归档 ID 中可见的会话',
+        unavailable: '暂时无法读取归档，请稍后重试',
         restoreAll: '全部恢复',
         confirmRestoreAll: '确认恢复全部 {n} 个会话？',
         confirm: '确认',
@@ -257,7 +283,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         tabList: 'Archived',
         tabSettings: 'Settings',
         panelTitle: 'Archived sessions',
-        panelSubtitle: 'Restore archived conversations',
+        panelSubtitle: 'Restore to workspace',
         close: 'Close',
         empty: 'No archived sessions',
         emptyHint: 'Archive from the session context menu: archiving never deletes session data.',
@@ -265,6 +291,17 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         untitled: 'Untitled · {id}',
         restore: 'Restore',
         restoring: 'Restoring…',
+        search: 'Title, workspace, path or ID',
+        clear: 'Clear search',
+        noMatches: 'No matching sessions',
+        restoreMatches: 'Restore {n} matches',
+        confirmMatches: 'Restore only these {n} matches?',
+        matchesDone: 'Restored {n} matching sessions',
+        restoreListed: 'Restore {n} listed sessions',
+        confirmListed: 'Restore only the {n} listed sessions?',
+        listedDone: 'Restored {n} listed sessions',
+        partialList: 'Showing available sessions from the first 500 archived IDs',
+        unavailable: 'Archive unavailable. Please try again later.',
         restoreAll: 'Restore all',
         confirmRestoreAll: 'Restore all {n} sessions?',
         confirm: 'Confirm',
@@ -322,7 +359,10 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         previews: new Map(), // sessionId -> { phase, data }
         restoring: null,
         busyAll: false,
-        confirmAll: false,
+        pendingIds: null,   // ID snapshot for the current confirmation only
+        query: '',
+        revision: 0,
+        partial: false,
         disposed: false,
       };
 
@@ -346,6 +386,20 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
       root.append(fab);
 
       const panel = el('div', { className: 'dua-panel', role: 'region', 'aria-label': t('panelTitle'), hidden: true });
+
+      // Keep the input mounted while results, previews and feedback change.
+      // Replacing the input on each keystroke loses focus and interrupts IME composition.
+      const chrome = el('div', { className: 'dua-chrome' });
+      const search = el('div', { className: 'dua-search', role: 'search' });
+      const field = el('input', { type: 'search', autocomplete: 'off', spellcheck: 'false' });
+      const count = el('span', { className: 'dua-search-count', role: 'status', 'aria-live': 'polite' });
+      const clear = el('button', { type: 'button', className: 'dua-icon-btn dua-search-clear' }, '×');
+      const foot = el('div', { className: 'dua-panel-foot' });
+      const list = el('div', { className: 'dua-list' });
+      search.append(field, count, clear);
+      panel.append(chrome, search, list, foot);
+      field.addEventListener('input', () => changeFilter(field.value));
+      clear.addEventListener('click', () => { changeFilter(''); field.focus(); });
 
       const modal = el('div', { className: 'dua-modal', hidden: true });
       const modalMask = el('div', { className: 'dua-modal-mask', 'aria-hidden': 'true' });
@@ -371,6 +425,24 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
       };
       const displayTitle = (it) => it.title || t('untitled').replace('{id}', String(it.sessionId).slice(-8));
 
+      const normalized = value => String(value || '').normalize('NFKC').toLowerCase().replaceAll('\\', '/');
+      const matches = () => {
+        const words = normalized(state.query).trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return state.items;
+        return state.items.filter(it => {
+          const metadata = normalized([displayTitle(it), it.workspaceTitle, it.workspacePath, it.sessionId].join('\n'));
+          return words.every(word => metadata.includes(word));
+        });
+      };
+
+      const changeFilter = value => {
+        state.query = value;
+        if (field.value !== value) field.value = value;
+        state.pendingIds = null;
+        list.scrollTop = 0;
+        renderList();
+      };
+
       // ---- render ----
       const render = () => {
         if (state.disposed) return;
@@ -388,7 +460,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
       };
 
       const renderPanel = () => {
-        panel.textContent = '';
+        chrome.replaceChildren();
         const head = el('div', { className: 'dua-panel-head' });
         const title = el('div', { className: 'dua-panel-title' }, t('panelTitle'));
         title.append(el('span', { className: 'dua-panel-count' }, String(state.items.length)));
@@ -396,9 +468,9 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         head.append(el('div', { className: 'dua-panel-subtitle' }, t('panelSubtitle')));
         head.append(el('button', {
           type: 'button', className: 'dua-icon-btn dua-close-btn', title: t('close'), 'aria-label': t('close'),
-          onClick: () => { state.open = false; state.confirmAll = false; render(); },
+          onClick: closePanel,
         }, '×'));
-        panel.append(head);
+        chrome.append(head);
 
         const tabs = el('div', { className: 'dua-tabs' });
         tabs.append(el('button', {
@@ -409,43 +481,68 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         tabs.append(el('button', {
           type: 'button', role: 'tab', className: 'dua-tab',
           'aria-selected': state.tab === 'settings' ? 'true' : 'false',
-          onClick: () => { state.tab = 'settings'; render(); },
+          onClick: () => { state.pendingIds = null; state.tab = 'settings'; render(); },
         }, t('tabSettings')));
-        panel.append(tabs);
+        chrome.append(tabs);
+        if (state.feedback) chrome.append(el('div', { className: 'dua-feedback', role: 'status' }, state.feedback));
 
-        if (state.feedback) panel.append(el('div', { className: 'dua-feedback' }, state.feedback));
-
-        if (state.tab === 'settings') panel.append(renderSettings());
-        else panel.append(renderList());
-
-        panel.append(el('div', { className: 'dua-panel-foot' }, t('footer')));
+        const settings = state.tab === 'settings';
+        search.hidden = settings || !state.items.length || state.phase !== 'ready';
+        field.placeholder = t('search');
+        field.setAttribute('aria-label', t('search'));
+        clear.title = t('clear');
+        clear.setAttribute('aria-label', clear.title);
+        foot.textContent = t(!settings && state.partial ? 'partialList' : 'footer');
+        list.className = settings ? 'dua-settings-body' : 'dua-list';
+        if (settings) list.replaceChildren(renderSettings());
+        else renderList();
       };
 
       const renderList = () => {
-        const list = el('div', { className: 'dua-list' });
+        list.replaceChildren();
+        const visible = matches();
+        const filtered = !!state.query.trim();
+        count.textContent = visible.length + ' / ' + state.items.length;
+        clear.hidden = !state.query;
+        if (state.phase === 'loading') {
+          list.append(el('div', { className: 'dua-empty' }, t('previewLoading')));
+          return;
+        }
         if (state.phase === 'error') {
-          list.append(el('div', { className: 'dua-empty' }, t('loadError').replace('{reason}', String(state.listError || 'unknown'))));
-          return list;
+          const reason = state.listError === 'unavailable' ? t('unavailable') : state.listError;
+          list.append(el('div', { className: 'dua-empty' }, t('loadError').replace('{reason}', reason)));
+          return;
         }
         if (state.items.length === 0 && state.phase === 'ready') {
           list.append(el('div', { className: 'dua-empty' }, t('empty')));
           list.append(el('div', { className: 'dua-empty-hint' }, t('emptyHint')));
-          return list;
+          return;
         }
-        if (state.items.length >= 2 && !state.busyAll) {
+        if (!visible.length) {
+          list.append(el('div', { className: 'dua-empty' }, t('noMatches')));
+          return;
+        }
+        if (visible.length >= 2 && !state.busyAll && !state.restoring) {
           const actions = el('div', { className: 'dua-actions' });
-          if (state.confirmAll) {
-            const span = el('span', { className: 'dua-confirm-all' }, t('confirmRestoreAll').replace('{n}', String(state.items.length)));
-            span.append(el('button', { type: 'button', className: 'dua-btn dua-btn-primary', onClick: restoreAll }, t('confirm')));
-            span.append(el('button', { type: 'button', className: 'dua-btn', onClick: () => { state.confirmAll = false; render(); } }, t('cancel')));
+          const pending = state.pendingIds;
+          if (pending) {
+            const question = t(filtered ? 'confirmMatches' : state.partial ? 'confirmListed' : 'confirmRestoreAll').replace('{n}', String(pending.length));
+            const span = el('span', { className: 'dua-confirm-all' });
+            span.append(el('span', {}, question));
+            span.append(el('button', { type: 'button', className: 'dua-btn dua-btn-primary', onClick: () => restoreAll(pending) }, t('confirm')));
+            span.append(el('button', { type: 'button', className: 'dua-btn', onClick: () => { state.pendingIds = null; render(); } }, t('cancel')));
             actions.append(span);
           } else {
-            actions.append(el('button', { type: 'button', className: 'dua-btn', onClick: () => { state.confirmAll = true; render(); } }, t('restoreAll')));
+            const label = t(filtered ? 'restoreMatches' : state.partial ? 'restoreListed' : 'restoreAll').replace('{n}', String(visible.length));
+            actions.append(el('button', {
+              type: 'button', className: 'dua-btn',
+              onClick: () => { state.pendingIds = visible.map(it => it.sessionId); render(); },
+            }, label));
           }
           list.append(actions);
         }
         const groups = new Map();
-        for (const it of state.items) {
+        for (const it of visible) {
           const key = JSON.stringify([it.workspaceTitle || '', it.workspacePath || '']);
           if (!groups.has(key)) {
             groups.set(key, { label: it.workspaceTitle || it.workspacePath || t('ungrouped'), items: [] });
@@ -458,8 +555,6 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
           for (const it of g.items) group.append(renderItem(it));
           list.append(group);
         }
-        if (state.phase === 'loading' && state.items.length === 0) list.append(el('div', { className: 'dua-empty' }, t('previewLoading')));
-        return list;
       };
 
       const renderItem = (it) => {
@@ -483,7 +578,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         }, expanded ? '▾' : '▸'));
         row.append(el('button', {
           type: 'button', className: 'dua-btn dua-btn-primary dua-restore-btn',
-          disabled: state.restoring === it.sessionId,
+          disabled: state.busyAll || !!state.restoring,
           onClick: () => restoreOne(it),
         }, state.restoring === it.sessionId ? t('restoring') : t('restore')));
         item.append(row);
@@ -541,6 +636,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
           onClick: () => {
             const next = !state.settings[key];
             state.settings = { ...state.settings, [key]: next };
+            if (key === 'previewEnabled' && !next) state.previews.clear();
             api.setSettings({ [key]: next }).catch((e) => warn('settings save failed', e));
             render();
           },
@@ -564,18 +660,24 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
 
       // ---- actions ----
       const loadList = () => {
+        const revision = ++state.revision;
+        state.pendingIds = null;
         state.phase = 'loading';
+        state.partial = false;
         render();
         api.list().then((res) => {
-          if (state.disposed) return;
+          if (state.disposed || state.revision !== revision) return;
           const r = res || {};
-          state.phase = 'ready';
+          if (r.error) throw new Error(r.error);
+          state.phase = r.unavailable ? 'error' : 'ready';
+          state.partial = !!r.partial;
           state.items = Array.isArray(r.items) ? r.items : [];
           state.listError = r.unavailable ? 'unavailable' : null;
           render();
         }).catch((e) => {
-          if (state.disposed) return;
+          if (state.disposed || state.revision !== revision) return;
           state.phase = 'error';
+          state.items = [];
           state.listError = String((e && e.message) || e);
           render();
         });
@@ -589,20 +691,24 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
           render();
           return;
         }
-        state.previews.set(sessionId, { phase: 'loading', data: null });
+        const pending = { phase: 'loading', data: null };
+        state.previews.set(sessionId, pending);
         render();
         api.preview(sessionId).then((res) => {
-          if (state.disposed) return;
+          if (state.disposed || state.previews.get(sessionId) !== pending) return;
           state.previews.set(sessionId, { phase: 'ready', data: res || {} });
           render();
         }).catch((e) => {
-          if (state.disposed) return;
+          if (state.disposed || state.previews.get(sessionId) !== pending) return;
           state.previews.set(sessionId, { phase: 'ready', data: { error: { category: 'unreadable', message: String((e && e.message) || e) } } });
           render();
         });
       };
 
       const restoreOne = (it) => {
+        if (!state.open || state.disposed || state.busyAll || state.restoring || state.phase !== 'ready' ||
+            state.tab !== 'list' || !matches().includes(it)) return;
+        state.pendingIds = null;
         state.restoring = it.sessionId;
         render();
         api.restore(it.sessionId).then((res) => {
@@ -622,19 +728,29 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         });
       };
 
-      const restoreAll = () => {
+      const restoreAll = ids => {
+        if (state.disposed || state.busyAll || state.restoring || state.phase !== 'ready' ||
+            !state.open || state.tab !== 'list' || !ids || ids !== state.pendingIds) return;
+        const visible = matches();
+        if (ids.length < 2 || ids.length !== visible.length || ids.some((id, i) => id !== visible[i].sessionId)) {
+          state.pendingIds = null;
+          render();
+          return;
+        }
+        const doneKey = state.query.trim() ? 'matchesDone' : state.partial ? 'listedDone' : 'restoreAllDone';
         state.busyAll = true;
-        state.confirmAll = false;
+        state.pendingIds = null;
         render();
-        api.restoreAll(state.items.map((i) => i.sessionId)).then((res) => {
+        api.restoreAll(ids).then((res) => {
           if (state.disposed) return;
           state.busyAll = false;
           const r = res || {};
+          if (r.error) throw new Error(r.error);
           const n = typeof r.restored === 'number' ? r.restored : 0;
           const failed = Array.isArray(r.failed) ? r.failed : [];
           setFeedback(failed.length
             ? t('restoreAllPartial').replace('{n}', String(n)).replace('{m}', String(failed.length))
-            : t('restoreAllDone').replace('{n}', String(n)));
+            : t(doneKey).replace('{n}', String(n)));
           loadList();
         }).catch((e) => {
           if (state.disposed) return;
@@ -663,25 +779,34 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
 
       // ---- events ----
       const closePanel = () => {
-        if (state.open) { state.open = false; state.confirmAll = false; render(); }
+        if (!state.open) return;
+        state.open = false;
+        state.pendingIds = null;
+        state.previews.clear();
+        state.query = field.value = '';
+        render();
       };
       doc.addEventListener('dsh-airbag:open', closePanel);
       fab.addEventListener('click', () => {
-        state.open = !state.open;
-        if (state.open) {
-          doc.dispatchEvent(new Event('dsh-unarchive:open'));
-          state.tab = 'list';
-          state.confirmAll = false;
-          loadList();
-        }
-        render();
+        if (state.open) return closePanel();
+        state.open = true;
+        doc.dispatchEvent(new Event('dsh-unarchive:open'));
+        state.tab = 'list';
+        loadList();
       });
       modalMask.addEventListener('click', () => finishConfirm(false));
       const onKey = (e) => {
-        if (e && e.key === 'Escape') {
-          if (state.confirm) finishConfirm(false);
-          else if (state.open) { state.open = false; render(); }
-        }
+        if (!e || e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+        if (state.confirm) finishConfirm(false);
+        else if (state.open && state.pendingIds) {
+          state.pendingIds = null;
+          render();
+        } else if (state.open && state.tab === 'list' && state.query) {
+          changeFilter('');
+          field.focus();
+        } else if (state.open) closePanel();
+        else return;
+        e.preventDefault();
       };
       doc.addEventListener('keydown', onKey);
       const onLocale = () => render();
