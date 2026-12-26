@@ -454,14 +454,15 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
           }
           list.append(actions);
         }
-        const groups = [];
-        const seen = new Set();
+        const groups = new Map();
         for (const it of state.items) {
-          const key = it.workspaceTitle || '\u0000';
-          if (!seen.has(key)) { seen.add(key); groups.push({ key, label: it.workspaceTitle || t('ungrouped'), items: [] }); }
-          groups[groups.length - 1].items.push(it);
+          const key = JSON.stringify([it.workspaceTitle || '', it.workspacePath || '']);
+          if (!groups.has(key)) {
+            groups.set(key, { label: it.workspaceTitle || it.workspacePath || t('ungrouped'), items: [] });
+          }
+          groups.get(key).items.push(it);
         }
-        for (const g of groups) {
+        for (const g of groups.values()) {
           const group = el('div', { className: 'dua-group' });
           group.append(el('div', { className: 'dua-group-label' }, g.label));
           for (const it of g.items) group.append(renderItem(it));
@@ -476,13 +477,15 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
         const row = el('div', { className: 'dua-item-row' });
         const info = el('div', { className: 'dua-item-info' });
         info.append(el('div', { className: 'dua-item-title', title: displayTitle(it) }, displayTitle(it)));
-        info.append(el('div', { className: 'dua-item-meta' },
-          (it.workspacePath || it.workspaceTitle ? it.workspacePath || it.workspaceTitle + ' · ' : '') +
-          (typeof it.createdAt === 'number' ? t('createdAt') + ' ' + fmtTime(it.createdAt) : '')));
+        const meta = [
+          it.workspacePath || it.workspaceTitle,
+          typeof it.createdAt === 'number' ? t('createdAt') + ' ' + fmtTime(it.createdAt) : '',
+        ].filter(Boolean).join(' · ');
+        info.append(el('div', { className: 'dua-item-meta', title: meta }, meta));
         row.append(info);
         const pv = state.previews.get(it.sessionId);
         const expanded = !!(pv && pv.phase === 'ready');
-        row.append(el('button', {
+        if (state.settings.previewEnabled) row.append(el('button', {
           type: 'button', className: 'dua-icon-btn dua-preview-toggle',
           title: expanded ? t('collapse') : t('preview'),
           'aria-label': expanded ? t('collapse') : t('preview'),
@@ -589,6 +592,7 @@ body:has([data-airbag-fab]) .dua-root { right: 100px; }
       };
 
       const togglePreview = (sessionId) => {
+        if (!state.settings.previewEnabled) return;
         const pv = state.previews.get(sessionId);
         if (pv && pv.phase === 'ready') {
           state.previews.delete(sessionId);

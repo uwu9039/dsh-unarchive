@@ -34,6 +34,9 @@
     "sessions"
   ],
   "license": "MIT",
+  "devDependencies": {
+    "linkedom": "0.18.12"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/schemastery": "^3.18.1"
