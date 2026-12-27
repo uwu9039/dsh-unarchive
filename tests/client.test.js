@@ -10,15 +10,14 @@ const sessions = [
   { sessionId: 'log-C', title: 'Draft v1', workspaceTitle: 'Notes', workspacePath: 'D:\\笔记', createdAt: 1000 },
 ];
 
-async function mount(t, { items = sessions, settings = {}, locale = 'en', request } = {}) {
+async function mount(t, { items = sessions, settings = {}, locale = 'en', request, workspaces } = {}) {
   const { document, Event } = parseHTML('<html><head></head><body></body></html>');
   const requests = [];
   const cleanups = [];
   const listeners = new Map();
   const services = {
     locale: { getLocale: () => ({ active: locale }) },
-    workspaces: { archiveSession: async () => {} },
-    timer: { timeout: () => null },
+    workspaces: workspaces ?? { archiveSession: async () => {} },
   };
   const globals = new Map(['document', 'Event'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   Object.assign(globalThis, { document, Event });
@@ -36,12 +35,12 @@ async function mount(t, { items = sessions, settings = {}, locale = 'en', reques
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
     }
+    assert.equal(listeners.size, 0);
     assert.equal(document.querySelector('.dua-panel'), null);
   });
   plugin.apply({
     get: key => services[key],
-    on: (key, fn) => listeners.set(key, fn),
-    off: key => listeners.delete(key),
+    on: (key, fn) => { listeners.set(key, fn); return () => listeners.delete(key); },
     effect: fn => { const dispose = fn(); if (dispose) cleanups.push(dispose); },
   });
   const one = selector => document.querySelector(selector);
@@ -55,6 +54,38 @@ async function mount(t, { items = sessions, settings = {}, locale = 'en', reques
   await tick();
   return { one, all, input, requests, document, Event };
 }
+
+test('Cordis can proxy a method on every read without breaking confirmation or cleanup', async t => {
+  const calls = [];
+  const service = Object.create({
+    async archiveSession(...args) { calls.push(args); },
+  });
+  const workspaces = new Proxy(service, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      return typeof value === 'function' ? new Proxy(value, {}) : value;
+    },
+  });
+  const { one } = await mount(t, { workspaces, settings: { confirmOnArchive: true } });
+  t.after(() => assert.equal(Object.hasOwn(service, 'archiveSession'), false));
+  const canceled = workspaces.archiveSession('log-A');
+  one('.dua-modal .dua-btn').click();
+  await assert.rejects(canceled, { name: 'AbortError' });
+  assert.deepEqual(calls, []);
+  const options = { stopActivity: true };
+  const confirmed = workspaces.archiveSession('log-B', options);
+  one('.dua-modal .dua-btn-primary').click();
+  await confirmed;
+  assert.deepEqual(calls, [['log-B', options]]);
+});
+
+test('unloading leaves a later archive wrapper in place', async t => {
+  const replacement = async () => {};
+  const workspaces = { archiveSession: async () => {} };
+  await mount(t, { workspaces });
+  t.after(() => assert.equal(workspaces.archiveSession, replacement));
+  workspaces.archiveSession = replacement;
+});
 
 test('interleaved sessions stay in the correct workspace and preserve their order', async t => {
   const { all } = await mount(t);
@@ -70,6 +101,13 @@ test('workspaces with the same display name and different paths stay separate', 
   const other = { ...sessions[1], workspaceTitle: 'Notes' };
   const { all } = await mount(t, { items: [sessions[0], other] });
   assert.equal(all('.dua-group').length, 2);
+});
+
+test('identically named workspaces with the same directory keep separate 0.4 IDs', async t => {
+  const items = sessions.map((s, i) => ({ ...s, workspaceId: i === 1 ? 'b' : 'a',
+    workspaceTitle: 'Project', workspacePath: '/project' }));
+  const { all } = await mount(t, { items });
+  assert.deepEqual(all('.dua-group').map(group => group.querySelectorAll('.dua-item').length), [2, 1]);
 });
 
 test('the preview setting removes the control as well as the content', async t => {

@@ -9,10 +9,11 @@ function setup(registry, query) {
     get: key => key === 'workspaceRegistry' ? registry : key === 'sessionQuery' ? query : undefined,
     inject: (_, activate) => activate(ctx),
     effect: fn => cleanups.push(fn()),
-    webServer: { register({path, handler}) {
-      assert.ok(!routes.has(path));
-      routes.set(path, handler);
-      return () => routes.delete(path);
+    webServer: { register({kind, path, handler}) {
+      const key = kind + ':' + path;
+      assert.ok(!routes.has(key));
+      routes.set(key, { kind, path, handler });
+      return () => routes.delete(key);
     } },
   };
   apply(ctx, {});
@@ -21,7 +22,12 @@ function setup(registry, query) {
       const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
       req.method = body ? 'POST' : 'GET';
       let result;
-      await routes.get('/dsh-unarchive/api/' + path)(req, {
+      req.url = '/dsh-unarchive/api/' + path;
+      const pathname = req.url.split('?')[0];
+      const route = routes.get('exact:' + pathname) ?? [...routes.values()].find(entry =>
+        entry.kind === 'prefix' && (pathname === entry.path || pathname.startsWith(entry.path + '/')));
+      assert.ok(route, 'no DSH route for ' + pathname);
+      await route.handler(req, {
         writeHead: status => assert.equal(status, 200),
         end: payload => { result = JSON.parse(payload); },
       });
@@ -64,5 +70,82 @@ test('archive reports whether any IDs were omitted by the list cap', async () =>
   const complete = await app.request('archived');
   assert.equal(complete.partial, false);
   assert.equal(complete.items.length, 500);
+  app.dispose();
+});
+
+test('0.3 paths and 0.4 default environments retain workspace identity even when one is unavailable', async () => {
+  const ids = ['old', 'missing', 'local', 'other'];
+  const registry = {
+    archivedSessionIds: ids,
+    list: () => [
+      { id: 'legacy', title: 'Project', path: '/project', sessionIds: ['old'] },
+      { id: 'remote', title: 'Remote', defaultEnvironmentId: 'gone', sessionIds: ['missing'] },
+      { id: 'new', title: 'Project', defaultEnvironmentId: 'here', sessionIds: ['local'] },
+    ],
+    environments: {
+      mainDirectory(id) {
+        if (id === 'gone') throw Error('no directory');
+        return id === 'here' ? '/project' : undefined;
+      },
+    },
+  };
+  const app = setup(registry, {
+    listSessions: async () => ids.map(id => ({ header: { id } })),
+    readTitleSnapshots: async () => [],
+  });
+  const { items } = await app.request('archived');
+  assert.deepEqual(items.map(item => [item.workspaceId, item.workspaceTitle, item.workspacePath]), [
+    ['legacy', 'Project', '/project'], ['remote', 'Remote', null],
+    ['new', 'Project', '/project'], [null, null, null],
+  ]);
+  app.dispose();
+});
+
+test('preview matches a DSH path segment, decodes once and works without a timer service', async () => {
+  const seen = [];
+  const app = setup({}, {
+    async readSurface(id) {
+      seen.push(id);
+      return { events: [
+        { time: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'Hello' }] } },
+        { time: 2, type: 'assistant/message', data: { content: [{ type: 'text', text: 'Hi' }] } },
+      ] };
+    },
+  });
+  const result = await app.request('archived/example%20session/preview?lang=en');
+  assert.equal(result.error, null);
+  assert.equal(result.head[0].text, 'Hello');
+  assert.equal(result.tail.at(-1).text, 'Hi');
+  await app.request('archived/example%20session/preview');
+  assert.deepEqual(seen, ['example session']);
+  app.dispose();
+});
+
+test('DSH assistant messages use nested content without exposing tool arguments or reasoning', async () => {
+  const app = setup({}, {
+    async readSurface() {
+      return { events: [
+        { time: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'Question' }] } },
+        { time: 2, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [
+          { type: 'reasoning', text: 'hidden' },
+          { type: 'text', text: 'Answer' },
+          { type: 'tool-call', arguments: { value: 'hidden' } },
+        ] } } },
+      ] };
+    },
+  });
+  const result = await app.request('archived/current/preview');
+  assert.deepEqual(result.tail.map(m => m.text), ['Question', 'Answer']);
+  assert.equal(result.stats.toolCalls, 1);
+  assert.equal(JSON.stringify(result).includes('hidden'), false);
+  app.dispose();
+});
+
+test('preview deadline bounds a stalled session read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = setup({}, { readSurface: () => new Promise(() => {}) });
+  const pending = app.request('archived/slow/preview');
+  t.mock.timers.tick(4000);
+  assert.equal((await pending).error.category, 'timeout');
   app.dispose();
 });

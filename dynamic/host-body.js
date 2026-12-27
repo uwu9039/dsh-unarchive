@@ -1,19 +1,27 @@
 return {
-  inject: ['timer'],
+  inject: [],
   apply(ctx) {
-    const timer = ctx.get('timer')
     const warn = (...a) => console.error('[dsh-unarchive]', ...a)
-    // Services are read lazily (per call): the Loader mounts entries
-    // concurrently, so ctx.get() at apply time may still be undefined.
+    function workspaceMetadata(registry, ws) {
+      // In 0.4 a workspace owns a default environment. A missing or remote
+      // directory must not erase the workspace or affect any other session.
+      let path = ws.path ?? null;
+      if (ws.defaultEnvironmentId != null) {
+        try {
+          path = registry.environments?.mainDirectory?.(ws.defaultEnvironmentId) ?? path;
+        } catch { /* directory unavailable */ }
+      }
+      return { workspaceId: ws.id ?? null, workspaceTitle: ws.title ?? null, workspacePath: path };
+    }
+    // Read services lazily as the loader mounts entries concurrently.
     const registryOf = () => ctx.get('workspaceRegistry')
     const queryOf = () => ctx.get('sessionQuery')
 
     const isTextBlock = (b) => b && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string'
     const textOf = (content) => (Array.isArray(content) ? content.filter(isTextBlock).map((b) => b.text).join('\n') : '')
-    const msgText = (ev) => {
-      const d = ev && ev.data
-      return d && typeof d === 'object' ? textOf(d.content) : ''
-    }
+    // Current assistant events nest the message. Older snapshots and user
+    // events store the content directly. Only text blocks reach the preview.
+    const messageContent = ev => ev?.data?.message?.content ?? ev?.data?.content
     const truncate = (s, n) => (s.length <= n ? s : s.slice(0, n) + '…')
     const cap = (v, n) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, n) : [])
 
@@ -99,7 +107,7 @@ return {
         for (const ws of registry.list()) {
           const members = ws && ws.sessionIds
           if (!Array.isArray(members)) continue
-          const meta = { workspaceTitle: ws.title ?? null, workspacePath: ws.path ?? null }
+          const meta = workspaceMetadata(registry, ws)
           for (const m of members) {
             const k = String(m)
             if (!wsBySession.has(k)) wsBySession.set(k, meta)
@@ -115,6 +123,7 @@ return {
         items.push({
           sessionId: id,
           title: titles.get(id) ?? null,
+          workspaceId: ws?.workspaceId ?? null,
           workspaceTitle: ws ? ws.workspaceTitle : null,
           workspacePath: ws ? ws.workspacePath : null,
           createdAt: typeof h.createdAt === 'number' ? h.createdAt : null,
@@ -142,11 +151,10 @@ return {
         const t = typeof ev.time === 'number' ? ev.time : null
         if (t !== null && (lastActivityAt === null || t > lastActivityAt)) lastActivityAt = t
         const type = ev && ev.type
-        const d = ev && ev.data
-        const content = d && typeof d === 'object' ? d.content : undefined
+        const content = messageContent(ev)
         if (type === 'user/message') {
           userCount += 1
-          const raw = msgText(ev)
+          const raw = textOf(content)
           if (raw) {
             const text = truncate(raw, 200)
             if (text.length < raw.length) anyTruncated = true
@@ -156,7 +164,7 @@ return {
         } else if (type === 'assistant/message') {
           assistantCount += 1
           if (Array.isArray(content)) for (const b of content) if (b && b.type === 'tool-call') toolCallBlocks += 1
-          const raw = msgText(ev)
+          const raw = textOf(content)
           if (raw) {
             const text = truncate(raw, 200)
             if (text.length < raw.length) anyTruncated = true
@@ -198,6 +206,7 @@ return {
       const cached = cacheGet(sessionId)
       if (cached) return cached
       try {
+        const timer = ctx.get('std:timer') ?? ctx.get('timer')
         const result = await Promise.race([
           buildPreview(query, sessionId).then((v) => ({ v })),
           timer.timeout(4000).then(() => null),

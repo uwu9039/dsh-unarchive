@@ -32,7 +32,7 @@ export const Config = Schema.object({
   previewEnabled: Schema.boolean().default(true),
 });
 
-export const inject = ['timer'];
+export const inject = [];
 
 const SETTINGS_DIR = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'unarchive');
 const SETTINGS_FILE = join(SETTINGS_DIR, 'settings.json');
@@ -64,10 +64,9 @@ async function saveSettings(settings) {
 
 const isTextBlock = (b) => b && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string';
 const textOf = (content) => (Array.isArray(content) ? content.filter(isTextBlock).map((b) => b.text).join('\n') : '');
-const msgText = (ev) => {
-  const d = ev && ev.data;
-  return d && typeof d === 'object' ? textOf(d.content) : '';
-};
+// Current assistant events nest the message. Older snapshots and user
+// events store the content directly. Only text blocks reach the preview.
+const messageContent = ev => ev?.data?.message?.content ?? ev?.data?.content;
 const truncate = (s, n) => (s.length <= n ? s : s.slice(0, n) + '…');
 const cap = (v, n) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, n) : []);
 
@@ -127,6 +126,18 @@ function makeUnarchive(getRegistry) {
   };
 }
 
+function workspaceMetadata(registry, ws) {
+  // In 0.4 a workspace owns a default environment. A missing or remote
+  // directory must not erase the workspace or affect any other session.
+  let path = ws.path ?? null;
+  if (ws.defaultEnvironmentId != null) {
+    try {
+      path = registry.environments?.mainDirectory?.(ws.defaultEnvironmentId) ?? path;
+    } catch { /* directory unavailable */ }
+  }
+  return { workspaceId: ws.id ?? null, workspaceTitle: ws.title ?? null, workspacePath: path };
+}
+
 function makeLister(getRegistry, getQuery) {
   return async (rawIds) => {
     const registry = getRegistry();
@@ -160,7 +171,7 @@ function makeLister(getRegistry, getQuery) {
       for (const ws of registry.list()) {
         const members = ws && ws.sessionIds;
         if (!Array.isArray(members)) continue;
-        const meta = { workspaceTitle: ws.title ?? null, workspacePath: ws.path ?? null };
+        const meta = workspaceMetadata(registry, ws);
         for (const m of members) {
           const k = String(m);
           if (!wsBySession.has(k)) wsBySession.set(k, meta);
@@ -176,6 +187,7 @@ function makeLister(getRegistry, getQuery) {
       items.push({
         sessionId: id,
         title: titles.get(id) ?? null,
+        workspaceId: ws?.workspaceId ?? null,
         workspaceTitle: ws ? ws.workspaceTitle : null,
         workspacePath: ws ? ws.workspacePath : null,
         createdAt: typeof h.createdAt === 'number' ? h.createdAt : null,
@@ -194,7 +206,7 @@ const categorize = (e) => {
   return 'unreadable';
 };
 
-function makePreviewer(getQuery, timer, cache) {
+function makePreviewer(getQuery, cache) {
   const buildPreview = async (query, sessionId) => {
     const surface = await query.readSurface(sessionId);
     const events = Array.isArray(surface && surface.events) ? surface.events : [];
@@ -206,11 +218,10 @@ function makePreviewer(getQuery, timer, cache) {
       const t = typeof ev.time === 'number' ? ev.time : null;
       if (t !== null && (lastActivityAt === null || t > lastActivityAt)) lastActivityAt = t;
       const type = ev && ev.type;
-      const d = ev && ev.data;
-      const content = d && typeof d === 'object' ? d.content : undefined;
+      const content = messageContent(ev);
       if (type === 'user/message') {
         userCount += 1;
-        const raw = msgText(ev);
+        const raw = textOf(content);
         if (raw) {
           const text = truncate(raw, 200);
           if (text.length < raw.length) anyTruncated = true;
@@ -220,7 +231,7 @@ function makePreviewer(getQuery, timer, cache) {
       } else if (type === 'assistant/message') {
         assistantCount += 1;
         if (Array.isArray(content)) for (const b of content) if (b && b.type === 'tool-call') toolCallBlocks += 1;
-        const raw = msgText(ev);
+        const raw = textOf(content);
         if (raw) {
           const text = truncate(raw, 200);
           if (text.length < raw.length) anyTruncated = true;
@@ -261,10 +272,13 @@ function makePreviewer(getQuery, timer, cache) {
     }
     const cached = cache.get(sessionId);
     if (cached) return cached;
+    // Cordis renamed timer to std:timer in 0.4. A request-local timeout
+    // works with either host and is cleared as soon as the preview settles.
+    let timeout;
     try {
       const result = await Promise.race([
         buildPreview(query, sessionId).then((v) => ({ v })),
-        timer.timeout(4000).then(() => null),
+        new Promise(resolve => { timeout = setTimeout(() => resolve(null), 4000); }),
       ]);
       if (result === null) {
         const partial = { sessionId, error: previewError('timeout', 'preview timed out'), truncated: true };
@@ -275,6 +289,8 @@ function makePreviewer(getQuery, timer, cache) {
       return result.v;
     } catch (e) {
       return { sessionId, error: previewError(categorize(e), (e && e.message) || e), truncated: false };
+    } finally {
+      clearTimeout(timeout);
     }
   };
 }
@@ -333,14 +349,19 @@ function registerRoutes(ctx, deps) {
   // GET /dsh-unarchive/api/archived/<id>/preview
   register({
     kind: 'prefix',
-    path: '/dsh-unarchive/api/archived/',
+    // DSH appends the slash when it matches path segments.
+    path: '/dsh-unarchive/api/archived',
     handler: async (req, res) => {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method-not-allowed' });
-      const rest = decodeURIComponent((req.url || '').slice('/dsh-unarchive/api/archived/'.length));
+      const rest = (req.url || '').split('?')[0].slice('/dsh-unarchive/api/archived/'.length);
       const match = /^([^/]+)\/preview$/.exec(rest);
       if (!match) return sendJson(res, 404, { error: 'not-found' });
+      let id;
+      try { id = decodeURIComponent(match[1]); }
+      catch { return sendJson(res, 400, { error: 'invalid-session-id' }); }
+      if (id.includes('/')) return sendJson(res, 400, { error: 'invalid-session-id' });
       try {
-        sendJson(res, 200, await previewOne(match[1]));
+        sendJson(res, 200, await previewOne(id));
       } catch (e) {
         sendJson(res, 500, { sessionId: match[1], error: previewError('unreadable', String((e && e.message) || e)) });
       }
@@ -437,7 +458,6 @@ export function apply(ctx, config) {
   // each surface degrades until (and unless) the service is provided.
   const registryOf = () => ctx.get('workspaceRegistry');
   const queryOf = () => ctx.get('sessionQuery');
-  const timer = ctx.get('timer');
 
   const defaults = {
     confirmOnArchive: !!(config && config.confirmOnArchive),
@@ -450,7 +470,7 @@ export function apply(ctx, config) {
   const cache = makePreviewCache();
   const unarchiveOne = makeUnarchive(registryOf);
   const listArchived = makeLister(registryOf, queryOf);
-  const previewOne = makePreviewer(queryOf, timer, cache);
+  const previewOne = makePreviewer(queryOf, cache);
 
   const sessionTitle = async (sessionId) => {
     const q = queryOf();
@@ -476,5 +496,5 @@ export function apply(ctx, config) {
     console.log('[dsh-unarchive] host routes mounted');
   });
 
-  console.log('[dsh-unarchive] host ready (restore=' + String(!!registryOf()) + ', query=' + String(!!queryOf()) + ')');
+  console.log('[dsh-unarchive] host ready');
 }
